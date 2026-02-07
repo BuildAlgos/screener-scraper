@@ -78,14 +78,23 @@ class stockScreener():
         else: 
             raise Exception("Unable to find screener ID")
     
-    def requestAPI(self, method, url, content = False):
-        resp = self.reqSession.request(method, url, headers =self.headers)
-        if resp.status_code == 200 : 
-            if content : 
-                return resp.content
-            else: 
-                resp = resp.json()
-                return resp
+    def requestAPI(self, method, url, content = False, max_retries=3):
+        for attempt in range(max_retries):
+            resp = self.reqSession.request(method, url, headers=self.headers)
+            if resp.status_code == 200:
+                if content:
+                    return resp.content
+                else:
+                    return resp.json()
+            elif resp.status_code == 429:
+                # Rate limited - wait and retry with exponential backoff
+                wait_time = (2 ** attempt) + 1  # 2s, 3s, 5s
+                time.sleep(wait_time)
+                continue
+            else:
+                # Other error - no retry
+                break
+        return None
     
     def getEndpoint(self, section):
         sections = {"quarters" : "quarterlyReport",
@@ -144,6 +153,8 @@ class stockScreener():
                 else: 
                     url = self.baseurl + self.endpoints[section][tag].format(screenerID = self.screenerID, consolidated=self.__consoltag)
                 resp = self.requestAPI("GET", url)
+                if resp is None:
+                    continue  # Skip if API returns None
                 for key in resp : 
                     _key = key.replace(" ", "")#.replace("%", "") 
                     values = resp[key]
@@ -162,8 +173,7 @@ class stockScreener():
                             pass
                         
             except Exception as e:
-                print(traceback.print_exc())
-                print(e)
+                pass  # Silently skip addon errors - data is still usable without addons
         return data
     
     def quarterlyReport(self, withAddon = False):
@@ -288,14 +298,19 @@ class stockScreener():
     def concallTranscript(self):
         content = self.soup.find_all(class_="concall-link")
         data = {}
-        print(len(content))
         for item in content:
-            date_text = item.find('div', class_='ink-600 font-size-15 font-weight-500 nowrap').text.strip()
-            transcript_link = item.find('a', class_='concall-link', title='Raw Transcript')
-            # if transcript_link:
-            dta = str(datetime.datetime.strptime(date_text, "%b %Y").date())
-            print(dta)
-            data[dta] = transcript_link['href']
+            try:
+                date_div = item.find('div', class_='ink-600 font-size-15 font-weight-500 nowrap')
+                if date_div is None:
+                    continue  # Skip items without date
+                date_text = date_div.text.strip()
+                transcript_link = item.find('a', class_='concall-link', title='Raw Transcript')
+                if transcript_link is None:
+                    continue  # Skip items without transcript link
+                dta = str(datetime.datetime.strptime(date_text, "%b %Y").date())
+                data[dta] = transcript_link['href']
+            except (ValueError, AttributeError, KeyError):
+                continue  # Skip malformed entries
         return data
 
 class ScreenerScrape(stockScreener):
